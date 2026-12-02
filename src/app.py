@@ -8,6 +8,7 @@ for extracurricular activities at Mergington High School.
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 import os
 from pathlib import Path
 
@@ -77,6 +78,34 @@ activities = {
     }
 }
 
+# Student profiles use email as the identifier already used by activity sign-ups.
+students = {}
+
+
+def ensure_student(email):
+    if email not in students:
+        student_id = max(
+            (student["id"] for student in students.values()),
+            default=0
+        ) + 1
+        students[email] = {
+            "id": student_id,
+            "name": "",
+            "email": email,
+            "grade": ""
+        }
+
+
+for activity in activities.values():
+    for participant_email in activity["participants"]:
+        ensure_student(participant_email)
+
+
+class StudentProfileInput(BaseModel):
+    name: str
+    email: str
+    grade: str = ""
+
 
 @app.get("/")
 def root():
@@ -86,6 +115,48 @@ def root():
 @app.get("/activities")
 def get_activities():
     return activities
+
+
+@app.get("/students")
+def get_students(search: str = ""):
+    query = search.strip().casefold()
+    student_list = []
+
+    for student in students.values():
+        activity_names = [
+            name for name, activity in activities.items()
+            if student["email"] in activity["participants"]
+        ]
+        student_record = {**student, "activities": activity_names}
+        searchable_text = " ".join(
+            str(student[field]) for field in ("id", "name", "email", "grade")
+        ).casefold()
+
+        if not query or query in searchable_text:
+            student_list.append(student_record)
+
+    return student_list
+
+
+@app.post("/students")
+def save_student_profile(profile: StudentProfileInput):
+    name = profile.name.strip()
+    email = profile.email.strip()
+    grade = profile.grade.strip()
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Student name is required")
+    email_parts = email.split("@")
+    if len(email_parts) != 2 or not all(email_parts):
+        raise HTTPException(status_code=400, detail="A valid student email is required")
+
+    ensure_student(email)
+    students[email].update({
+        "name": name,
+        "email": email,
+        "grade": grade
+    })
+    return {**students[email], "message": "Student profile saved"}
 
 
 @app.post("/activities/{activity_name}/signup")
@@ -107,6 +178,7 @@ def signup_for_activity(activity_name: str, email: str):
 
     # Add student
     activity["participants"].append(email)
+    ensure_student(email)
     return {"message": f"Signed up {email} for {activity_name}"}
 
 
